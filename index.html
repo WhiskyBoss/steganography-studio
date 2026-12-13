@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隱寫術工作室：圖片 LSB 藏字與萃取</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--ink:#e8edf7;--mut:#9fb0c9;--acc:#ffb020;--ok:#2ecc71;--bad:#ff5252;--line:#2c3a55;--code:#0a0e16}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.6}
+header,main,footer{max-width:1020px;margin:auto;padding:0 16px}
+header{padding-top:20px}h1{font-size:1.5rem;margin:.2em 0}.sub{color:var(--mut)}
+main{display:grid;gap:16px;padding-bottom:32px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:.1em 0 .5em;font-size:1.15rem}
+button{background:var(--acc);color:#1a1200;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer;font-size:.95rem;margin-top:10px}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:400}
+button:active{transform:translateY(1px)}
+input[type=text],input[type=password],textarea,select{background:var(--code);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:9px;font-size:1rem;width:100%}
+label{display:block;font-size:.88rem;color:var(--mut);margin-top:10px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>div{flex:1;min-width:150px}
+canvas{max-width:100%;height:auto;border:1px solid var(--line);border-radius:8px;background:#000;image-rendering:pixelated}
+.result{border-radius:8px;padding:12px;margin-top:12px;display:none;word-break:break-word}
+.result.show{display:block}
+.result.good{background:#12301f;border:1px solid var(--ok)}
+.result.bad{background:#3d1418;border:1px solid var(--bad)}
+.result.info{background:#16283d;border:1px solid var(--line)}
+code{background:var(--code);padding:1px 6px;border-radius:5px;font-size:.88em}
+.warn{border:2px solid var(--acc);background:#2a2108;border-radius:12px;padding:12px 16px}
+.meter{height:14px;background:var(--code);border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
+.meter>div{height:100%;background:var(--ok);width:0%}
+.meter>div.over{background:var(--bad)}
+footer{padding-bottom:40px;color:var(--mut);font-size:.85rem}
+@media(min-width:760px){.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
+</style>
+</head>
+<body>
+<header>
+<h1>🖼️ 隱寫術工作室（Steganography Studio）</h1>
+<p class="sub">把文字藏進圖片像素的<strong>最低有效位元（LSB）</strong>：每個顏色值只改動 1，肉眼幾乎看不出來，卻能藏下整段訊息。也能反過來萃取、並用放大 LSB 平面「看見」藏匿痕跡。</p>
+</header>
+<main>
+<div class="warn">🔒 <strong>隱私與安全提醒</strong>：圖片全程只在你的瀏覽器本機處理，<strong>不會上傳</strong>到任何伺服器。可選的 XOR 金鑰只是教學示範的簡單混淆，<strong>不是真正的加密</strong>——任何人都能輕易破解，切勿用來保護敏感資料。真正需要保密時請用 AES-GCM 等正規加密。LSB 隱寫也經不起 JPEG 重新壓縮、縮放或裁切。</div>
+
+<section class="card">
+<h2>① 載體圖片</h2>
+<div class="row">
+<div><button id="genBtn" type="button">🎨 產生範例圖（漸層＋噪點）</button></div>
+<div><label for="fileIn">或上傳自己的圖片（本機處理，不上傳）</label>
+<input type="file" id="fileIn" accept="image/*"></div>
+</div>
+<p id="imgInfo" class="sub">尚未載入圖片。</p>
+<div class="grid2">
+<div><h3>原始圖</h3><canvas id="origCanvas" width="320" height="240"></canvas></div>
+<div><h3>藏字後</h3><canvas id="stegoCanvas" width="320" height="240"></canvas></div>
+</div>
+</section>
+
+<section class="card">
+<h2>② 嵌入文字</h2>
+<label for="secretText">要藏的文字（支援中文 UTF-8）</label>
+<textarea id="secretText" rows="3">這是藏在像素裡的秘密訊息！LSB steganography demo.</textarea>
+<div class="row">
+<div><label for="bitsSel">每通道位元數（bits per channel）</label>
+<select id="bitsSel"><option value="1">1 bit（最隱蔽，容量小）</option><option value="2">2 bits（容量加倍，失真較大）</option></select></div>
+<div><label for="keyIn">XOR 金鑰（選填，非真加密）</label>
+<input type="password" id="keyIn" placeholder="留空 = 不混淆" autocomplete="off"></div>
+</div>
+<p id="capInfo" class="sub"></p>
+<div class="meter"><div id="capBar"></div></div>
+<button id="embedBtn" type="button">🫥 嵌入文字</button>
+<button id="downloadBtn" type="button" class="ghost">⬇️ 下載藏字圖（PNG）</button>
+<div id="embedResult" class="result" aria-live="polite"></div>
+</section>
+
+<section class="card">
+<h2>③ 萃取文字</h2>
+<p class="sub">從「藏字後」圖片（或你上傳的圖片）讀出隱藏訊息。位元數與金鑰必須與嵌入時相同。</p>
+<button id="extractBtn" type="button">🔎 從目前圖片萃取</button>
+<div id="extractResult" class="result" aria-live="polite"></div>
+</section>
+
+<section class="card">
+<h2>④ 視覺分析：LSB 平面與失真</h2>
+<p class="sub">把每個像素的最低位元放大成黑白圖：自然圖片的 LSB 平面應像隨機噪點；藏了文字的區域會出現規律圖樣——這正是隱寫分析（steganalysis）的入門手法。</p>
+<div class="row">
+<div><label for="planeSel">檢視對象</label>
+<select id="planeSel"><option value="stego">藏字後圖片</option><option value="orig">原始圖片</option></select></div>
+<div><label for="chanSel">通道</label>
+<select id="chanSel"><option value="0">R 紅</option><option value="1">G 綠</option><option value="2">B 藍</option></select></div>
+<div style="flex:0 0 auto"><button id="planeBtn" type="button" class="ghost">顯示 LSB 平面</button></div>
+</div>
+<canvas id="planeCanvas" width="320" height="240" style="margin-top:10px"></canvas>
+<p id="psnrInfo" class="sub">PSNR（峰值訊噪比）：尚未嵌入。數值越高失真越小；一般 &gt; 40 dB 幾乎不可見，30–40 dB 輕微，&lt; 30 dB 明顯。</p>
+</section>
+
+<section class="card">
+<h2>⑤ 原理</h2>
+<ul>
+<li><strong>LSB 取代</strong>：像素值 173（10101101）改最低位元變 172（10101100），亮度只差 1/255。</li>
+<li><strong>格式</strong>：本工具先寫入 4 位元組魔術標記 <code>STG1</code>＋4 位元組長度，再寫 UTF-8 訊息位元組（MSB 先行），依序填入 R、G、B 通道（跳過 Alpha）。</li>
+<li><strong>容量</strong>：寬×高×3 通道×每通道位元 ÷ 8。例如 320×240、1 bit → 約 28 KB。</li>
+<li><strong>XOR 混淆 ≠ 加密</strong>：重複金鑰 XOR 可被頻率分析輕易破解，且無完整性保護。這裡只示範「有金鑰才讀得懂」的概念。</li>
+<li><strong>脆弱性</strong>：存成 JPEG、被平台壓縮、縮放、裁切都會摧毀 LSB 資料；請用 PNG 無損格式傳遞。</li>
+</ul>
+</section>
+</main>
+<footer><p><strong>免責聲明（Disclaimer）</strong>：本頁為教育用途的本地工具，所有處理皆在瀏覽器內完成，圖片與文字不會離開你的裝置。請勿將隱寫術用於違法或侵害他人權益之目的；XOR 混淆不具加密強度，請勿以此保護敏感資訊。</p></footer>
+
+<script>
+"use strict";
+/* ============ 純函式核心（像素陣列層級，不依賴 canvas） ============ */
+var MAGIC=[0x53,0x54,0x47,0x31]; /* "STG1" */
+var HEADER_BYTES=8; /* magic 4 + length 4 */
+
+function utf8Encode(str){
+ var out=[];
+ for(var i=0;i<str.length;i++){
+   var c=str.codePointAt(i);
+   if(c>0xFFFF)i++; /* 跳過 surrogate pair 的第二半 */
+   if(c<0x80)out.push(c);
+   else if(c<0x800)out.push(0xC0|(c>>6),0x80|(c&63));
+   else if(c<0x10000)out.push(0xE0|(c>>12),0x80|((c>>6)&63),0x80|(c&63));
+   else out.push(0xF0|(c>>18),0x80|((c>>12)&63),0x80|((c>>6)&63),0x80|(c&63));
+ }
+ return Uint8Array.from(out);
+}
+function utf8Decode(bytes){
+ var out="",i=0;
+ while(i<bytes.length){
+   var b=bytes[i];
+   if(b<0x80){out+=String.fromCharCode(b);i+=1;}
+   else if((b&0xE0)===0xC0&&i+1<bytes.length){
+     out+=String.fromCharCode(((b&31)<<6)|(bytes[i+1]&63));i+=2;}
+   else if((b&0xF0)===0xE0&&i+2<bytes.length){
+     out+=String.fromCharCode(((b&15)<<12)|((bytes[i+1]&63)<<6)|(bytes[i+2]&63));i+=3;}
+   else if((b&0xF8)===0xF0&&i+3<bytes.length){
+     out+=String.fromCodePoint(((b&7)<<18)|((bytes[i+1]&63)<<12)|((bytes[i+2]&63)<<6)|(bytes[i+3]&63));i+=4;}
+   else{out+="�";i+=1;}
+ }
+ return out;
+}
+function xorBytes(bytes,key){
+ var out=new Uint8Array(bytes.length);
+ if(!key){out.set(bytes);return out;}
+ var kb=utf8Encode(String(key));
+ if(!kb.length){out.set(bytes);return out;}
+ for(var i=0;i<bytes.length;i++)out[i]=bytes[i]^kb[i%kb.length];
+ return out;
+}
+function capacityBytes(w,h,bitsPerChannel){
+ bitsPerChannel=bitsPerChannel||1;
+ return Math.max(0,Math.floor(w*h*3*bitsPerChannel/8)-HEADER_BYTES);
+}
+function totalCapacityBytes(w,h,bitsPerChannel){
+ return Math.floor(w*h*3*(bitsPerChannel||1)/8);
+}
+/* 把位元組流寫入像素 LSB，回傳新陣列（不修改原圖） */
+function embedBytes(pixels,w,h,bytes,bitsPerChannel){
+ bitsPerChannel=bitsPerChannel||1;
+ var out=new Uint8ClampedArray(pixels);
+ var mask=(1<<bitsPerChannel)-1;
+ var totalBits=bytes.length*8,bitPos=0;
+ for(var p=0;p<w*h&&bitPos<totalBits;p++){
+   for(var ch=0;ch<3&&bitPos<totalBits;ch++){
+     var idx=p*4+ch,chunk=0;
+     for(var b=0;b<bitsPerChannel;b++){
+       chunk<<=1;
+       if(bitPos<totalBits){
+         var byte=bytes[bitPos>>3];
+         chunk|=(byte>>(7-(bitPos&7)))&1;
+         bitPos++;
+       }
+     }
+     out[idx]=(out[idx]&~mask)|chunk;
+   }
+ }
+ return out;
+}
+function extractBytes(pixels,w,h,count,bitsPerChannel){
+ bitsPerChannel=bitsPerChannel||1;
+ var out=new Uint8Array(count);
+ var mask=(1<<bitsPerChannel)-1;
+ var totalBits=count*8,bitPos=0;
+ for(var p=0;p<w*h&&bitPos<totalBits;p++){
+   for(var ch=0;ch<3&&bitPos<totalBits;ch++){
+     var chunk=pixels[p*4+ch]&mask;
+     for(var b=bitsPerChannel-1;b>=0&&bitPos<totalBits;b--){
+       if((chunk>>b)&1)out[bitPos>>3]|=(1<<(7-(bitPos&7)));
+       bitPos++;
+     }
+   }
+ }
+ return out;
+}
+function embedText(pixels,w,h,text,opts){
+ opts=opts||{};
+ var bits=opts.bits||1;
+ var payload=xorBytes(utf8Encode(String(text)),opts.key||"");
+ var cap=capacityBytes(w,h,bits);
+ if(payload.length>cap)
+   return {ok:false,error:"文字太長：需要 "+payload.length+" 位元組，容量只有 "+cap+" 位元組（"+w+"×"+h+"、每通道 "+bits+" bit）。請縮短文字、加大圖片或改用 2 bits。"};
+ var stream=new Uint8Array(HEADER_BYTES+payload.length);
+ stream.set(MAGIC,0);
+ stream[4]=(payload.length>>>24)&255;stream[5]=(payload.length>>>16)&255;
+ stream[6]=(payload.length>>>8)&255;stream[7]=payload.length&255;
+ stream.set(payload,HEADER_BYTES);
+ var out=embedBytes(pixels,w,h,stream,bits);
+ return {ok:true,pixels:out,payloadBytes:payload.length,capacity:cap,
+   usedRatio:cap?payload.length/cap:0};
+}
+function extractText(pixels,w,h,opts){
+ opts=opts||{};
+ var bits=opts.bits||1;
+ if(totalCapacityBytes(w,h,bits)<HEADER_BYTES)
+   return {ok:false,error:"圖片太小，連標頭都放不下。"};
+ var head=extractBytes(pixels,w,h,HEADER_BYTES,bits);
+ for(var i=0;i<4;i++)
+   if(head[i]!==MAGIC[i])
+     return {ok:false,error:"找不到 STG1 標記——這張圖可能沒有藏字，或位元數設定與嵌入時不同，或圖片曾被壓縮/縮放破壞。"};
+ var len=((head[4]<<24)|(head[5]<<16)|(head[6]<<8)|head[7])>>>0;
+ if(len>capacityBytes(w,h,bits))
+   return {ok:false,error:"標頭宣稱的長度（"+len+" 位元組）超過圖片容量，資料已損壞或金鑰/位元數不符。"};
+ var stream=extractBytes(pixels,w,h,HEADER_BYTES+len,bits);
+ var payload=xorBytes(stream.slice(HEADER_BYTES),opts.key||"");
+ return {ok:true,text:utf8Decode(payload),payloadBytes:len};
+}
+/* PSNR（僅 RGB 通道）；完全相同回 Infinity */
+function mse(a,b){
+ var n=Math.min(a.length,b.length),sum=0,count=0;
+ for(var i=0;i<n;i++){
+   if(i%4===3)continue; /* 跳過 Alpha */
+   var d=a[i]-b[i];sum+=d*d;count++;
+ }
+ return count?sum/count:0;
+}
+function psnr(a,b){
+ var m=mse(a,b);
+ if(m===0)return Infinity;
+ return 10*Math.log10((255*255)/m);
+}
+function changedPixelRatio(a,b){
+ var total=a.length/4,changed=0;
+ for(var p=0;p<total;p++)
+   if(a[p*4]!==b[p*4]||a[p*4+1]!==b[p*4+1]||a[p*4+2]!==b[p*4+2])changed++;
+ return total?changed/total:0;
+}
+/* LSB 平面 → 灰階 RGBA 陣列（0 或 255 放大） */
+function lsbPlane(pixels,w,h,channel,bit){
+ channel=channel||0;bit=bit||0;
+ var out=new Uint8ClampedArray(w*h*4);
+ for(var p=0;p<w*h;p++){
+   var v=((pixels[p*4+channel]>>bit)&1)?255:0;
+   out[p*4]=v;out[p*4+1]=v;out[p*4+2]=v;out[p*4+3]=255;
+ }
+ return out;
+}
+/* 確定性範例圖：漸層 + 圓形 + 偽隨機噪點（不依賴 canvas） */
+function mulberry32(seed){
+ var a=seed>>>0;
+ return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);
+   t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
+}
+function generatePattern(w,h,seed){
+ var rnd=mulberry32(seed==null?42:seed);
+ var out=new Uint8ClampedArray(w*h*4);
+ var cx=w*0.68,cy=h*0.35,rad=Math.min(w,h)*0.28;
+ for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+   var i=(y*w+x)*4;
+   var r=Math.round(40+180*x/Math.max(1,w-1));
+   var g=Math.round(60+150*y/Math.max(1,h-1));
+   var b=Math.round(200-140*x/Math.max(1,w-1));
+   var dx=x-cx,dy=y-cy;
+   if(dx*dx+dy*dy<rad*rad){r=240;g=180;b=60;} /* 太陽 */
+   if(y>h*0.72){r=50;g=140;b=70;} /* 草地 */
+   var noise=Math.round((rnd()-0.5)*14);
+   out[i]=r+noise;out[i+1]=g+noise;out[i+2]=b+noise;out[i+3]=255;
+ }
+ return out;
+}
+
+/* ============ UI（canvas 一律 null-guard，jsdom 無 canvas 實作） ============ */
+var state={w:320,h:240,orig:null,stego:null};
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function drawPixels(canvas,pixels,w,h){
+ if(!canvas||!pixels)return false;
+ canvas.width=w;canvas.height=h;
+ var ctx=null;
+ try{ctx=canvas.getContext&&canvas.getContext("2d");}catch(e){ctx=null;}
+ if(!ctx||typeof ImageData==="undefined")return false;
+ try{ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels),w,h),0,0);return true;}
+ catch(e){return false;}
+}
+function updateCapacity(){
+ var bits=Number($("bitsSel").value);
+ var cap=capacityBytes(state.w,state.h,bits);
+ var need=utf8Encode($("secretText").value).length;
+ $("capInfo").textContent="圖片 "+state.w+"×"+state.h+"、每通道 "+bits+" bit → 可藏 "+cap.toLocaleString()+
+   " 位元組（約 "+Math.floor(cap/3).toLocaleString()+" 個中文字）；目前文字 "+need+" 位元組"+
+   (need>cap?"，⚠️ 超出容量！":"。");
+ var bar=$("capBar");
+ bar.style.width=Math.min(100,cap?need/cap*100:100)+"%";
+ bar.className=need>cap?"over":"";
+ return {cap:cap,need:need};
+}
+function setImage(pixels,w,h,label){
+ state.orig=new Uint8ClampedArray(pixels);state.stego=null;state.w=w;state.h=h;
+ $("imgInfo").textContent=label+"："+w+"×"+h+"（"+(w*h).toLocaleString()+" 像素）";
+ drawPixels($("origCanvas"),state.orig,w,h);
+ drawPixels($("stegoCanvas"),state.orig,w,h);
+ $("psnrInfo").textContent="PSNR（峰值訊噪比）：尚未嵌入。";
+ updateCapacity();
+}
+function doEmbed(){
+ var box=$("embedResult");
+ if(!state.orig){box.className="result show bad";box.textContent="請先產生或上傳圖片。";return null;}
+ var bits=Number($("bitsSel").value);
+ var r=embedText(state.orig,state.w,state.h,$("secretText").value,{bits:bits,key:$("keyIn").value});
+ if(!r.ok){box.className="result show bad";box.textContent="⚠️ "+r.error;return r;}
+ state.stego=r.pixels;
+ drawPixels($("stegoCanvas"),state.stego,state.w,state.h);
+ var p=psnr(state.orig,state.stego);
+ var ratio=changedPixelRatio(state.orig,state.stego);
+ $("psnrInfo").textContent="PSNR = "+(p===Infinity?"∞（無失真）":p.toFixed(2)+" dB")+
+   "；被改動的像素比例 "+(ratio*100).toFixed(2)+"%（每通道 "+bits+" bit）。"+
+   (p>40?"肉眼幾乎無法分辨。":p>30?"失真輕微。":"失真較明顯。");
+ box.className="result show good";
+ box.innerHTML="✅ 已嵌入 "+r.payloadBytes+" 位元組（容量使用率 "+(r.usedRatio*100).toFixed(2)+"%）。"+
+   "下載 PNG 後可用本頁「萃取」讀回；切勿轉存 JPEG。";
+ drawPlane();
+ return r;
+}
+function doExtract(){
+ var box=$("extractResult");
+ var src=state.stego||state.orig;
+ if(!src){box.className="result show bad";box.textContent="尚無圖片可萃取。";return null;}
+ var r=extractText(src,state.w,state.h,{bits:Number($("bitsSel").value),key:$("keyIn").value});
+ if(!r.ok){box.className="result show bad";box.textContent="⚠️ "+r.error;return r;}
+ box.className="result show good";
+ box.innerHTML="🔓 萃取成功（"+r.payloadBytes+" 位元組）：<br><strong>"+esc(r.text)+"</strong>"+
+   ($("keyIn").value?"<br>（若文字是亂碼，代表金鑰錯誤——XOR 混淆沒有完整性檢查，這正是它不安全的證明之一。）":"");
+ return r;
+}
+function drawPlane(){
+ var src=$("planeSel").value==="orig"?state.orig:(state.stego||state.orig);
+ if(!src)return false;
+ var plane=lsbPlane(src,state.w,state.h,Number($("chanSel").value),0);
+ return drawPixels($("planeCanvas"),plane,state.w,state.h);
+}
+function download(){
+ var box=$("embedResult");
+ if(!state.stego){box.className="result show bad";box.textContent="請先嵌入文字再下載。";return;}
+ var canvas=$("stegoCanvas");
+ if(!canvas||typeof canvas.toBlob!=="function"){
+   box.className="result show bad";box.textContent="此環境不支援 canvas 下載。";return;}
+ canvas.toBlob(function(blob){
+   if(!blob)return;
+   var a=document.createElement("a");
+   a.href=URL.createObjectURL(blob);a.download="stego.png";a.click();
+   setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+ },"image/png");
+}
+function handleFile(file){
+ if(!file)return;
+ var url=URL.createObjectURL(file);
+ var img=new Image();
+ img.onload=function(){
+   var maxSide=1024;
+   var scale=Math.min(1,maxSide/Math.max(img.width,img.height));
+   var w=Math.max(1,Math.round(img.width*scale)),h=Math.max(1,Math.round(img.height*scale));
+   var c=document.createElement("canvas");c.width=w;c.height=h;
+   var ctx=null;try{ctx=c.getContext("2d");}catch(e){}
+   if(!ctx)return;
+   ctx.drawImage(img,0,0,w,h);
+   var data=ctx.getImageData(0,0,w,h);
+   setImage(data.data,w,h,"已載入上傳圖片（本機處理）"+(scale<1?"，已縮至最長邊 1024":""));
+   URL.revokeObjectURL(url);
+ };
+ img.src=url;
+}
+function init(){
+ $("genBtn").addEventListener("click",function(){
+   setImage(generatePattern(320,240,42),320,240,"範例圖（漸層＋太陽＋草地＋噪點）");});
+ $("fileIn").addEventListener("change",function(){handleFile(this.files&&this.files[0]);});
+ $("embedBtn").addEventListener("click",doEmbed);
+ $("extractBtn").addEventListener("click",doExtract);
+ $("downloadBtn").addEventListener("click",download);
+ $("planeBtn").addEventListener("click",drawPlane);
+ $("bitsSel").addEventListener("change",updateCapacity);
+ $("secretText").addEventListener("input",updateCapacity);
+ setImage(generatePattern(320,240,42),320,240,"範例圖（漸層＋太陽＋草地＋噪點）");
+ drawPlane();
+}
+if(document.getElementById("embedBtn"))init();else document.addEventListener("DOMContentLoaded",init);
+
+window.__app={MAGIC:MAGIC,HEADER_BYTES:HEADER_BYTES,utf8Encode:utf8Encode,utf8Decode:utf8Decode,
+ xorBytes:xorBytes,capacityBytes:capacityBytes,totalCapacityBytes:totalCapacityBytes,
+ embedBytes:embedBytes,extractBytes:extractBytes,embedText:embedText,extractText:extractText,
+ mse:mse,psnr:psnr,changedPixelRatio:changedPixelRatio,lsbPlane:lsbPlane,
+ generatePattern:generatePattern,mulberry32:mulberry32,
+ getState:function(){return state;},doEmbed:doEmbed,doExtract:doExtract,setImage:setImage};
+</script>
+</body>
+</html>
